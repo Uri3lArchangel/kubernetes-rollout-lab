@@ -24,32 +24,49 @@ def run(*argv, capture=False, check=True):
                           cwd=ROOT)
 
 
+def ready_pod_endpoints(slices):
+    """Aggregate the fixture's Pod addresses across all Service EndpointSlices."""
+    pods = {}
+    for item in slices["items"]:
+        for endpoint in item["endpoints"]:
+            conditions = endpoint.get("conditions") or {}
+            if conditions.get("ready") is False or conditions.get("terminating") is True:
+                continue
+            target = endpoint.get("targetRef") or {}
+            name = target.get("name")
+            if not name or target.get("kind", "Pod") != "Pod":
+                continue
+            addresses = endpoint.get("addresses") or []
+            if addresses:
+                pods.setdefault(name, set()).update(addresses)
+    return pods
+
+
 def verify(kube, expected, count=2):
-    """Wait for exactly count routable endpoints and verify every pod and the Service."""
+    """Wait for exactly count ready Pods; verify their addresses and the Service."""
     max_wait = time.monotonic() + 35
     last = "no endpoints"
     while time.monotonic() < max_wait:
         slices = kube("get", "endpointslices", "-l", f"kubernetes.io/service-name={NAME}",
                       "-o", "json", capture=True)
-        endpoints = [(ep["targetRef"]["name"], ep["addresses"][0])
-                     for sl in json.loads(slices.stdout)["items"] for ep in sl["endpoints"]
-                     if ep.get("conditions", {}).get("ready") is True]
-        if len(endpoints) == count:
-            source = endpoints[0][0]
+        pods = ready_pod_endpoints(json.loads(slices.stdout))
+        if len(pods) == count:
+            source = min(pods)
             urls = [f"http://{NAME}/version"]
-            for _, ip in endpoints:
+            addresses = set().union(*pods.values())
+            for ip in sorted(addresses):
                 host = f"[{ip}]" if ":" in ip else ip
                 urls.append(f"http://{host}:8080/version")
             results = [kube("exec", source, "--", "python", "-c", HTTP_CHECK, url,
                             capture=True, check=False) for url in urls]
             if all(result.returncode == 0 and result.stdout.strip() == expected
                    for result in results):
-                print(f"Verified Service and {count} endpoints serve {expected}.")
+                print(f"Verified Service and {len(addresses)} addresses across {count} Pods serve {expected}.")
                 return
             last = str([(result.returncode, result.stdout.strip(), result.stderr.strip())
                         for result in results])
         else:
-            last = f"expected {count} ready endpoints, observed {len(endpoints)}"
+            last = f"expected {count} ready Pods, observed {len(pods)}"
         time.sleep(1)
     raise RuntimeError(f"Smoke check failed for {expected}: {last}")
 

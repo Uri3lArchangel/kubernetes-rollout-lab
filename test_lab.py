@@ -137,3 +137,36 @@ class ScenarioTests(unittest.TestCase):
         with patch("lab.time.sleep"), patch("lab.time.monotonic", side_effect=[0, 1, 36]):
             with self.assertRaisesRegex(RuntimeError, "Smoke check failed"):
                 verify(kube, "candidate", 1)
+
+    def test_duplicate_slices_cannot_substitute_for_second_pod(self):
+        one = {"targetRef": {"name": "one", "kind": "Pod"},
+               "addresses": ["10.1.1.1"], "conditions": {"ready": True}}
+        def kube(*argv, **kwargs):
+            if argv[0] == "get":
+                return SimpleNamespace(stdout=json.dumps({"items": [
+                    {"endpoints": [one]}, {"endpoints": [one]}]}))
+            return SimpleNamespace(stdout="candidate\n", returncode=0)
+        with patch("lab.time.sleep"), patch("lab.time.monotonic", side_effect=[0, 1, 36]):
+            with self.assertRaisesRegex(RuntimeError, "Smoke check failed"):
+                verify(kube, "candidate")
+
+    def test_probes_all_unique_addresses_across_slices_and_ip_families(self):
+        one = {"targetRef": {"name": "one", "kind": "Pod"},
+               "addresses": ["10.1.1.1"], "conditions": {"ready": True}}
+        one_v6 = dict(one, addresses=["fd00::1"])
+        two = {"targetRef": {"name": "two", "kind": "Pod"},
+               "addresses": ["10.1.1.2"]}
+        draining = dict(one, targetRef={"name": "draining", "kind": "Pod"},
+                        addresses=["10.1.1.3"], conditions={"ready": True, "terminating": True})
+        urls = []
+        def kube(*argv, **kwargs):
+            if argv[0] == "get":
+                return SimpleNamespace(stdout=json.dumps({"items": [
+                    {"endpoints": [one, two, draining]}, {"endpoints": [one, one_v6]}]}))
+            self.assertEqual(argv[:2], ("exec", "one"))
+            urls.append(argv[-1])
+            return SimpleNamespace(stdout="candidate\n", returncode=0)
+        with patch("lab.time.sleep"), patch("lab.time.monotonic", side_effect=[0, 1, 36]):
+            verify(kube, "candidate")
+        self.assertEqual(urls, ["http://release-api/version", "http://10.1.1.1:8080/version",
+                                "http://10.1.1.2:8080/version", "http://[fd00::1]:8080/version"])
