@@ -1,6 +1,6 @@
 # Kubernetes Rollout Lab
 
-Run a successful rolling update, deliberately stall a second release at readiness, and then restore the last verified revision. The lab checks the HTTP response from the Kubernetes Service and every ready endpoint. Its aim is to make rollout and rollback behavior observable without relying on a real environment or registry.
+Run a successful rolling update, deliberately stall a second release at readiness, and then restore the last verified revision. The lab checks the HTTP response from the Kubernetes Service and every unique address of every ready Pod. It counts distinct Pods across all EndpointSlices so duplicate slice entries and dual-stack addresses cannot change the replica count. Its aim is to make rollout and rollback behavior observable without relying on a real environment or registry.
 
 ## Run
 
